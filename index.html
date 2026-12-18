@@ -31,7 +31,7 @@
     <h1>Send gear map to ESP32</h1>
     <p>Use <strong>Bluefy on iPhone</strong> to send the country and flag JSON directly over Bluetooth. Open this page using HTTPS.</p>
     <ol class="steps">
-      <li>Power the ESP32. It advertises as <strong>Hurup Gear</strong> immediately and stays available.</li>
+      <li>Power the ESP32 and trigger the second IR sensor on GPIO 26. It advertises as <strong>Hurup Gear</strong> for five minutes.</li>
       <li>Load the sample gear JSON or choose your own JSON file.</li>
       <li>Tap Connect, select <strong>Hurup Gear</strong>, then tap Send JSON.</li>
     </ol>
@@ -120,7 +120,7 @@
         if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, open this page in Bluefy.');
         busy = true; refreshButtons(); show('Choose Hurup Gear in the Bluetooth list…');
         device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
-        device.addEventListener('gattserverdisconnected', () => { show('ESP32 disconnected. Tap Connect ESP32 to reconnect.'); refreshButtons(); });
+        device.addEventListener('gattserverdisconnected', () => { show('ESP32 disconnected. Trigger the second IR sensor, then tap Connect ESP32.'); refreshButtons(); });
         const server = await device.gatt.connect();
         const service = await server.getPrimaryService(SERVICE);
         // Keep GATT operations sequential for iOS BLE adapters.
