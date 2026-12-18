@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#173978">
+  <title>Send gear map to ESP32</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #14213d; background: #f4f7fc; }
+    * { box-sizing: border-box; }
+    main { max-width: 680px; margin: 32px auto; padding: 24px; background: white; border-radius: 18px; box-shadow: 0 8px 28px #17397818; }
+    h1 { margin: 0 0 8px; line-height: 1.2; }
+    p { margin: 8px 0 18px; }
+    .steps { padding-left: 22px; }
+    .steps li { margin: 8px 0; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 20px 0; }
+    button, .button { font: inherit; font-weight: 700; padding: 11px 17px; border: 0; border-radius: 10px; background: #204bd6; color: white; cursor: pointer; }
+    button.secondary { background: #e8eefb; color: #173978; }
+    button:disabled { cursor: wait; opacity: .55; }
+    input[type=file] { display: block; width: 100%; padding: 12px; border: 1px solid #aab9d5; border-radius: 10px; }
+    progress { width: 100%; height: 18px; accent-color: #204bd6; }
+    #status { min-height: 52px; padding: 12px; border-radius: 10px; background: #eef3fc; white-space: pre-wrap; }
+    #status.error { color: #8b1624; background: #ffe9ed; }
+    #status.success { color: #085c3a; background: #def8ea; }
+    small { color: #50627f; }
+    code { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Send gear map to ESP32</h1>
+    <p>Use <strong>Bluefy on iPhone</strong> to send the country and flag JSON directly over Bluetooth. Open this page using HTTPS.</p>
+    <ol class="steps">
+      <li>Power the ESP32. It advertises as <strong>Hurup Gear</strong> immediately and stays available.</li>
+      <li>Load the sample gear JSON or choose your own JSON file.</li>
+      <li>Tap Connect, select <strong>Hurup Gear</strong>, then tap Send JSON.</li>
+    </ol>
+    <label for="jsonFile"><strong>Gear JSON file</strong></label>
+    <input id="jsonFile" type="file" accept=".json,application/json">
+    <div class="actions">
+      <button id="loadSample" class="secondary" type="button">Load sample map</button>
+      <button id="connect" type="button">Connect ESP32</button>
+      <button id="send" type="button" disabled>Send JSON</button>
+    </div>
+    <progress id="progress" max="100" value="0"></progress>
+    <p id="status" role="status" aria-live="polite">Ready. Load a JSON map first.</p>
+    <small>The ESP32 checks the file length, CRC32 and JSON structure before replacing its stored map. This page does not upload the file to a server.</small>
+  </main>
+  <script>
+    'use strict';
+    const SERVICE = '3c1e8c90-7f33-4a44-aed0-9a483961de01';
+    const CONTROL = '3c1e8c90-7f33-4a44-aed0-9a483961de02';
+    const DATA = '3c1e8c90-7f33-4a44-aed0-9a483961de03';
+    const STATUS = '3c1e8c90-7f33-4a44-aed0-9a483961de04';
+    const MAX_BYTES = 4096;
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const el = id => document.getElementById(id);
+    let device, control, data, statusCharacteristic, jsonText = '', busy = false;
+
+    function show(message, kind = '') {
+      el('status').textContent = message;
+      el('status').className = kind;
+    }
+    function refreshButtons() {
+      el('connect').disabled = busy;
+      el('loadSample').disabled = busy;
+      el('jsonFile').disabled = busy;
+      el('send').disabled = busy || !jsonText || !device?.gatt?.connected;
+    }
+    function validate(text) {
+      const bytes = encoder.encode(text);
+      if (!bytes.length || bytes.length > MAX_BYTES) throw new Error(`JSON must be 1–${MAX_BYTES} bytes; this file is ${bytes.length}.`);
+      const map = JSON.parse(text);
+      if (map.schemaVersion !== 1 || map.kind !== 'country-flag-gear' ||
+          !Array.isArray(map.innerLabelsClockwise) || map.innerLabelsClockwise.length !== 24 ||
+          !map.answers || typeof map.answers !== 'object')
+        throw new Error('This is not a version 1 country and flag gear map with 24 inner labels.');
+      if (new Set(map.innerLabelsClockwise).size !== 24 || Object.keys(map.answers).length !== 24 ||
+          map.innerLabelsClockwise.some(name => typeof name !== 'string' || !/^[A-Z]{2}$/.test(map.answers[name])))
+        throw new Error('Each of the 24 unique country labels needs a two-letter flag code.');
+      jsonText = text;
+      el('progress').value = 0;
+      show(`Map ready: ${bytes.length} bytes, 24 countries.`);
+      refreshButtons();
+    }
+    function crc32(bytes) {
+      let crc = 0xffffffff;
+      for (const byte of bytes) {
+        crc ^= byte;
+        for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+    async function write(characteristic, value) {
+      if (typeof characteristic.writeValueWithResponse === 'function')
+        return characteristic.writeValueWithResponse(value);
+      return characteristic.writeValue(value);
+    }
+    async function readStatus() {
+      return decoder.decode(await statusCharacteristic.readValue());
+    }
+
+    el('jsonFile').addEventListener('change', async event => {
+      try {
+        const file = event.target.files[0];
+        if (file) validate(await file.text());
+      } catch (error) { jsonText = ''; refreshButtons(); show(error.message, 'error'); }
+    });
+    el('loadSample').addEventListener('click', async () => {
+      try {
+        const response = await fetch('hardware/gear-ble/gear-map.json', { cache: 'no-store' });
+        if (!response.ok) throw new Error(`Sample file HTTP ${response.status}. Publish the JSON file with this page.`);
+        validate(await response.text());
+      } catch (error) { show(error.message, 'error'); }
+    });
+    el('connect').addEventListener('click', async () => {
+      try {
+        if (!window.isSecureContext) throw new Error('Open this page from an HTTPS address.');
+        if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. On iPhone, open this page in Bluefy.');
+        busy = true; refreshButtons(); show('Choose Hurup Gear in the Bluetooth list…');
+        device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+        device.addEventListener('gattserverdisconnected', () => { show('ESP32 disconnected. Tap Connect ESP32 to reconnect.'); refreshButtons(); });
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE);
+        // Keep GATT operations sequential for iOS BLE adapters.
+        control = await service.getCharacteristic(CONTROL);
+        data = await service.getCharacteristic(DATA);
+        statusCharacteristic = await service.getCharacteristic(STATUS);
+        show(`Connected to ${device.name || 'Hurup Gear'}. ${jsonText ? 'Ready to send.' : 'Load the JSON map.'}`);
+      } catch (error) { show(`Connection failed: ${error.message}`, 'error'); }
+      finally { busy = false; refreshButtons(); }
+    });
+    el('send').addEventListener('click', async () => {
+      try {
+        busy = true; refreshButtons();
+        const bytes = encoder.encode(jsonText);
+        const checksum = crc32(bytes).toString(16).padStart(8, '0');
+        show('Starting transfer…');
+        await write(control, encoder.encode(`START ${bytes.length} ${checksum}`));
+        let result = await readStatus();
+        if (result !== 'READY') throw new Error(`ESP32 rejected the file: ${result}`);
+        let sequence = 0;
+        for (let offset = 0; offset < bytes.length; offset += 18) {
+          const payload = bytes.subarray(offset, offset + 18);
+          const chunk = new Uint8Array(payload.length + 2);
+          chunk[0] = sequence & 255;
+          chunk[1] = sequence >>> 8;
+          chunk.set(payload, 2);
+          await write(data, chunk);
+          sequence++;
+          el('progress').value = Math.round(100 * Math.min(offset + payload.length, bytes.length) / bytes.length);
+          if (sequence % 20 === 0) {
+            result = await readStatus();
+            if (result.startsWith('ERROR:')) throw new Error(`ESP32 rejected a chunk: ${result}`);
+          }
+        }
+        await write(control, encoder.encode('END'));
+        result = await readStatus();
+        if (result !== 'SAVED') throw new Error(`ESP32 did not save the map: ${result}`);
+        show('Saved on ESP32. The JSON survived validation and is now in flash storage.', 'success');
+      } catch (error) { show(`Transfer failed: ${error.message}`, 'error'); }
+      finally { busy = false; refreshButtons(); }
+    });
+    refreshButtons();
+  </script>
+</body>
+</html>
