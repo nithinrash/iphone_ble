@@ -31,9 +31,10 @@
     <h1>Send gear map to ESP32</h1>
     <p>Use <strong>Bluefy on iPhone</strong> to send the country and flag JSON directly over Bluetooth. Open this page using HTTPS.</p>
     <ol class="steps">
-      <li>Power the ESP32 and trigger the second IR sensor on GPIO 26. It advertises as <strong>Hurup Gear</strong> for five minutes.</li>
+      <li>Align India with its flag at the rightmost point, with the encoder reading near 0°. Power or reset the ESP32 in that position.</li>
+      <li>Trigger the second IR sensor on GPIO 26. <strong>Hurup Gear</strong> advertises for five minutes.</li>
       <li>Load the sample gear JSON or choose your own JSON file.</li>
-      <li>Tap Connect, select <strong>Hurup Gear</strong>, then tap Send JSON.</li>
+      <li>Tap Connect, select <strong>Hurup Gear</strong>, then tap Send JSON. Block the main IR sensor on GPIO 27 to check a match.</li>
     </ol>
     <label for="jsonFile"><strong>Gear JSON file</strong></label>
     <input id="jsonFile" type="file" accept=".json,application/json">
@@ -74,14 +75,23 @@
       const map = JSON.parse(text);
       if (map.schemaVersion !== 1 || map.kind !== 'country-flag-gear' ||
           !Array.isArray(map.innerLabelsClockwise) || map.innerLabelsClockwise.length !== 24 ||
-          !map.answers || typeof map.answers !== 'object')
-        throw new Error('This is not a version 1 country and flag gear map with 24 inner labels.');
+          !map.answers || typeof map.answers !== 'object' ||
+          !Array.isArray(map.calibration?.outerFlagsClockwise) || map.calibration.outerFlagsClockwise.length !== 36)
+        throw new Error('This map needs 24 inner labels and 36 outer flags.');
       if (new Set(map.innerLabelsClockwise).size !== 24 || Object.keys(map.answers).length !== 24 ||
           map.innerLabelsClockwise.some(name => typeof name !== 'string' || !/^[A-Z]{2}$/.test(map.answers[name])))
         throw new Error('Each of the 24 unique country labels needs a two-letter flag code.');
+      const flags = map.calibration.outerFlagsClockwise;
+      if (new Set(flags).size !== 36 || flags.some(code => !/^[A-Z]{2}$/.test(code)) ||
+          map.innerLabelsClockwise.some(name => !flags.includes(map.answers[name])) ||
+          map.calibration.referencePair?.inner !== 'India' || map.calibration.referencePair?.outer !== 'IN' ||
+          !Number.isFinite(map.calibration.encoderZeroDegrees) ||
+          map.calibration.encoderZeroDegrees < 0 || map.calibration.encoderZeroDegrees >= 360 ||
+          ![-1, 1].includes(map.calibration.rawAngleToClockwiseSlotSign))
+        throw new Error('Check the 36 flag codes and India-at-zero calibration.');
       jsonText = text;
       el('progress').value = 0;
-      show(`Map ready: ${bytes.length} bytes, 24 countries.`);
+      show(`Map ready: ${bytes.length} bytes, 24 countries and 36 outer flags.`);
       refreshButtons();
     }
     function crc32(bytes) {
